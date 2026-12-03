@@ -332,7 +332,20 @@ class VoiceCaptureActivity : ComponentActivity() {
         data object OnlineUploading : Offline()
     }
 
-    private fun modelDir(): File = File(filesDir, MODEL_DIR)
+    private fun modelDir(): File {
+        // 批次二：自备导入的模型优先（目录带 .ok 才算就绪）；目录被清存储等途径清掉时
+        // 自动退回内置语音包，别让识别卡在「模型没了」
+        val custom = VoicePrefs.customModel(this)
+        if (custom.isNotEmpty()) {
+            val dir = File(filesDir, custom)
+            if (File(dir, ".ok").exists()) return dir
+            VoicePrefs.setCustomModel(this, "")
+        }
+        return builtinDir()
+    }
+
+    /** 内置语音包目录（下载路固定落这里；自备导入走各自目录，见 [modelDir]） */
+    private fun builtinDir(): File = File(filesDir, MODEL_DIR)
 
     /** .ok 标记是下载+解压**都**成功后由我们写入的 —— 目录半途残缺也能被识别出来重下 */
     private fun modelReady(): Boolean =
@@ -544,8 +557,11 @@ class VoiceCaptureActivity : ComponentActivity() {
             // 当成完整 zip 拿去解压；也只有改名成功（下载完整）才继续。
             if (!tmp.renameTo(zip)) throw IOException("下载产物改名失败")
             if (zip.length() < MIN_ZIP_BYTES) throw IOException("下载产物过小（${zip.length()}B）")
-            unzipModel(zip, modelDir())
-            File(modelDir(), ".ok").writeText(MODEL_DIR)
+            // 下载路固定落内置目录（批次二）：自备模型激活时点「下载」= 明确要回内置包，
+            // 成功后清掉自备记录让内置生效，别把 1GB 级自备目录覆盖成小模型
+            unzipModel(zip, builtinDir())
+            File(builtinDir(), ".ok").writeText(MODEL_DIR)
+            VoicePrefs.setCustomModel(this, "")
             zip.delete()
             runOnUiThread { startOfflineListening() }
             null
@@ -612,8 +628,10 @@ class VoiceCaptureActivity : ComponentActivity() {
                         val zip = File(cacheDir, "$MODEL_DIR.zip")
                         extZip.copyTo(zip, overwrite = true)
                         if (zip.length() < MIN_ZIP_BYTES) throw IOException("下载产物过小（${zip.length()}B）")
-                        unzipModel(zip, modelDir())
-                        File(modelDir(), ".ok").writeText(MODEL_DIR)
+                        // 同 tryDownloadDirect：下载路固定内置目录，成功即让内置生效（批次二）
+                        unzipModel(zip, builtinDir())
+                        File(builtinDir(), ".ok").writeText(MODEL_DIR)
+                        VoicePrefs.setCustomModel(this@VoiceCaptureActivity, "")
                         zip.delete()
                         extZip.delete()
                         runOnUiThread { startOfflineListening() }
@@ -642,6 +660,9 @@ class VoiceCaptureActivity : ComponentActivity() {
 
     private fun importZipFrom(uri: Uri) {
         if (offlineState is Offline.Downloading || offlineState is Offline.Importing) return
+        // 批次二：导入会清空旧模型目录，先收掉识别引擎（Model 可能正占着旧目录的文件）；
+        // 从「识别中」直接点导入也走这里，引擎停了面板随后被 Importing 态接管
+        releaseEngine()
         offlineState = Offline.Importing
         Thread {
             try {
@@ -650,10 +671,21 @@ class VoiceCaptureActivity : ComponentActivity() {
                     zip.outputStream().use { out -> inp.copyTo(out, 64 * 1024) }
                 } ?: throw IOException("选中文件读不到")
                 if (zip.length() < MIN_ZIP_BYTES) throw IOException("文件过小（${zip.length()}B），不是语音包")
-                // 残目录先清再解压：半途失败的解压残骸会与新 zip 的条目混在一起
-                runCatching { modelDir().deleteRecursively() }
-                unzipModel(zip, modelDir())
-                File(modelDir(), ".ok").writeText(MODEL_DIR)
+                // 批次二：自备模型落独立目录（目录名取自 zip 文件名），不覆盖内置语音包；
+                // 同名重复导入 = 覆盖重解，天然幂等
+                val dirName = importedDirName(uri)
+                val target = File(filesDir, dirName)
+                runCatching { target.deleteRecursively() }
+                // 解压上限随包体积放宽：大模型解压后约为 zip 的 2 倍，留 3 倍余量；
+                // zip 炸弹防御口径不变（超限即抛，不写满内部存储）
+                unzipModel(zip, target, maxOf(MAX_UNZIP_BYTES, zip.length() * 3))
+                File(target, ".ok").writeText(dirName)
+                // 旧的自备模型让位：新导入成功后清掉，免得内部存储被 1GB 级目录堆满
+                val prev = VoicePrefs.customModel(this)
+                if (prev.isNotEmpty() && prev != dirName) {
+                    runCatching { File(filesDir, prev).deleteRecursively() }
+                }
+                VoicePrefs.setCustomModel(this, dirName)
                 zip.delete()
                 runOnUiThread { startOfflineListening() }
             } catch (e: Exception) {
@@ -669,6 +701,23 @@ class VoiceCaptureActivity : ComponentActivity() {
     }
 
     /**
+     * zip 文件名 → 合法目录名（批次二）：保留常见模型名里的字符，其余清洗成下划线；
+     * 统一加 import_ 前缀，永不与内置目录 [MODEL_DIR] 撞名。取不到文件名时兜底时间戳。
+     */
+    private fun importedDirName(uri: Uri): String {
+        val display = runCatching {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME))
+                } else null
+            }
+        }.getOrNull().orEmpty()
+        val base = display.substringAfterLast('/').substringBeforeLast('.').ifEmpty { display }
+        val cleaned = base.replace(Regex("[^A-Za-z0-9._\\-]+"), "_").trim('_', '.')
+        return if (cleaned.isEmpty()) "import_${System.currentTimeMillis()}" else "import_$cleaned"
+    }
+
+    /**
      * 解压到内部存储；zip-slip 防御：解压结果必须落在模型目录内。
      * 2026-11-12 修双层嵌套：官方 zip（镜像包同构）条目自带顶层目录
      * vosk-model-small-cn-0.22/，原样落盘会变成 modelDir()/顶层目录/… 套两层，
@@ -676,8 +725,10 @@ class VoiceCaptureActivity : ComponentActivity() {
      * 现在统一剥掉公共顶层目录再落盘；镜像包里的 __MACOSX/ 元数据与 .DS_Store、
      * ._* 打包垃圾一并丢弃。解压完按 [MODEL_REQUIRED_FILES] 校验必备文件，
      * 缺一抛错 —— 官方源/镜像/SAF 导入三条路共用同一道收口。
+     * 批次二：解压总量上限改由调用方传入（下载路仍为 [MAX_UNZIP_BYTES]，自备导入
+     * 随 zip 体积放宽，见 [importZipFrom]），大模型不再被 256MB 一刀切挡在门外。
      */
-    private fun unzipModel(zip: File, target: File) {
+    private fun unzipModel(zip: File, target: File, limitBytes: Long = MAX_UNZIP_BYTES) {
         target.mkdirs()
         val targetPath = target.canonicalPath
         ZipFile(zip).use { zf ->
@@ -720,7 +771,7 @@ class VoiceCaptureActivity : ComponentActivity() {
                                 f.write(buf, 0, n)
                                 // 全审查条 14：解压总量上限，防 zip 炸弹写满内部存储
                                 written += n
-                                if (written > MAX_UNZIP_BYTES) {
+                                if (written > limitBytes) {
                                     throw IOException("解压总量超限（疑似 zip 炸弹）")
                                 }
                             }
@@ -862,6 +913,12 @@ class VoiceCaptureActivity : ComponentActivity() {
                                     // 引擎与投递统一在那边处理，这里不动句柄
                                     runCatching { speech?.stop() }
                                 },
+                            )
+                            // 批次二：模型就绪后也能换自备语音包。选中文件才收引擎进导入
+                            // （importZipFrom 内统一处理），取消选择则识别照常继续
+                            ApComponents.NarrowButton(
+                                text = getString(R.string.ui_voice_offline_import),
+                                onClick = { importZipLauncher.launch(arrayOf("*/*")) },
                             )
                         }
                         // ———————— 在线路面板（issue#173 批次一）————————

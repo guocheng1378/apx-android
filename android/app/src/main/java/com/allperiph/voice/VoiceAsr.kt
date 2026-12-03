@@ -78,6 +78,17 @@ object VoicePrefs {
     fun setOnlinePrivacyAcked(c: Context, acked: Boolean) {
         p(c).edit().putBoolean("online_privacy_ack", acked).apply()
     }
+
+    /**
+     * 自备导入的离线模型目录名（issue#173 批次二；filesDir 下的目录名，非完整路径）。
+     * 空 = 用内置语音包。导入成功即写入，离线识别优先加载它 —— 自备大模型（如中文
+     * ~1.3GB）识别率远高于内置小模型，这正是报告人要的「手动导入本地模型」。
+     */
+    fun customModel(c: Context): String = p(c).getString("custom_model", "").orEmpty()
+
+    fun setCustomModel(c: Context, name: String) {
+        p(c).edit().putString("custom_model", name).apply()
+    }
 }
 
 /**
