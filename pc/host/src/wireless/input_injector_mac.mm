@@ -532,10 +532,17 @@ bool requestPlatformInputTrust() {
 #endif
 }
 
-/* 权限面板在系统设置里的显示名：macOS 26 起「辅助功能」改叫「设备控制与数据访问」。
+/* 权限面板在系统设置里的显示名，按系统版本分三档（issue#172 追评，报告人实测
+   macOS 27.3 public beta）：
+   - 27.3+：「设备控制与数据访问」并入「系统与 app 保护覆盖」，且要把「覆盖系统
+     保护」里列出的权限逐项勾选才生效；
+   - 26–27.2：「辅助功能」改叫「设备控制与数据访问」；
+   - 15 及更早：仍叫「辅助功能」。
    只用于文案，不参与任何判断 —— TCC 服务名仍是 kTCCServiceAccessibility。 */
 std::string inputTrustSettingsLabel() {
     NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+    if (v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3))
+        return "系统与 app 保护覆盖";
     if (v.majorVersion >= 26) return "设备控制与数据访问";
     return "辅助功能";
 }

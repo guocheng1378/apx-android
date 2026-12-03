@@ -110,7 +110,8 @@ bool platformInputTrusted();
 /// 用户正在操作的那一刻弹窗，他才明白为什么要授权。
 bool requestPlatformInputTrust();
 
-/// 权限面板在系统设置里的显示名（macOS 26 起「辅助功能」改叫「设备控制与数据访问」）。
+/// 权限面板在系统设置里的显示名（按系统版本：27.3+ =「系统与 app 保护覆盖」、
+/// 26–27.2 =「设备控制与数据访问」、更早 =「辅助功能」）。
 /// 只用于文案，不参与任何判断。
 std::string inputTrustSettingsLabel();
 

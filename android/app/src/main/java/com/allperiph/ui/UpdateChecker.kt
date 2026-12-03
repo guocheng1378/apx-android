@@ -144,7 +144,10 @@ object UpdateChecker {
 
     private fun fetchFromSiteOnce(base: String): Result = try {
         val ver = java.net.URLEncoder.encode(currentTag(), "UTF-8")
-        val conn = URL("$base/api/update?platform=android&ver=$ver").openConnection() as HttpURLConnection
+        // Lite 包定向（issue#172 追评「高速下载下到标准版」）：Lite 构建向站点要
+        // android-lite 平台口径，站点支持时直回 Lite 包直链
+        val platform = if (BuildConfig.APX_LITE) "android-lite" else "android"
+        val conn = URL("$base/api/update?platform=$platform&ver=$ver").openConnection() as HttpURLConnection
         conn.connectTimeout = 5000
         conn.readTimeout = 8000
         conn.setRequestProperty("User-Agent", UA)
@@ -160,6 +163,11 @@ object UpdateChecker {
                         when {
                             latest.isEmpty() -> Result.Failed("site update=true but empty latest")
                             dl.isEmpty() -> Result.Failed("site update=true but empty url")
+                            // Lite 保险：站点若只回标准包直链（url 不含 lite），视为该源
+                            // 不适用 Lite —— 判失败落到 GitHub 链（那边按 flavor 取
+                            // lite 资产），绝不让 Lite 用户下到标准包覆盖安装
+                            BuildConfig.APX_LITE && !dl.contains("lite") ->
+                                Result.Failed("site url not lite: $dl")
                             else -> Result.NewVersion(
                                 tag = latest,
                                 url = dl,
@@ -267,8 +275,11 @@ object UpdateChecker {
                         openUrl(context, fallback)
                     }
                 } else {
-                    // GitHub 源：镜像直链优先，打不开再退回原 Release 页
-                    val apkMirror = "$RELEASE_DL/${r.tag}/AllPeriph-${r.tag}-app.apk"
+                    // GitHub 源：镜像直链优先，打不开再退回原 Release 页。
+                    // 资产名按 flavor 取（issue#172 追评「高速下载下到标准版」）：
+                    // Lite 构建下 app-lite.apk，别再写死标准包
+                    val asset = if (BuildConfig.APX_LITE) "app-lite.apk" else "app.apk"
+                    val apkMirror = "$RELEASE_DL/${r.tag}/AllPeriph-${r.tag}-$asset"
                     if (!openUrl(context, apkMirror)) openUrl(context, r.url)
                 }
             }

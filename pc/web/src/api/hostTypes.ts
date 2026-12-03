@@ -17,7 +17,7 @@ export interface UsbTransports {
   inputTrusted?: boolean;
   /** 实际注入进程的 exe 路径（TCC 按进程归属授权） */
   inputProc?: string;
-  /** 权限面板在系统设置里的显示名（macOS 26+ = 设备控制与数据访问） */
+  /** 权限面板在系统设置里的显示名（后端按系统版本下发：27.3+ = 系统与 app 保护覆盖、26–27.2 = 设备控制与数据访问、更早 = 辅助功能） */
   inputTrustLabel?: string;
   /** 注入进程身份：app-bundle / bare-binary */
   inputProcKind?: string;

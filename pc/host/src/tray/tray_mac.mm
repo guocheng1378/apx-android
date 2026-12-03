@@ -284,15 +284,35 @@ bool TrayIcon::create(const std::string& tip) {
     // ad-hoc 是打包既定事实，不是哪个回调可选的。
     plan->items.emplace_back("签名与授权说明…", [] {
         @autoreleasepool {
+            // 权限面板名按系统版本分三档（issue#172 追评，报告人实测 macOS 27.3
+            // public beta）：27.3+ =「系统与 app 保护覆盖」（且要把「覆盖系统保护」
+            // 里列出的权限逐项勾选）；26–27.2 =「设备控制与数据访问」；15 及更早 =
+            // 「辅助功能」。文案跟着版本走，别再让新系统用户找不到面板。
+            NSOperatingSystemVersion osv = [[NSProcessInfo processInfo] operatingSystemVersion];
+            NSString* panelName;
+            NSString* panelNote;
+            if (osv.majorVersion > 27 || (osv.majorVersion == 27 && osv.minorVersion >= 3)) {
+                panelName = @"系统与 app 保护覆盖";
+                panelNote = @"（macOS 27.3 起，原来的“设备控制与数据访问”并入这里；需要把“覆盖系统保护”里列出的权限逐项勾选，缺一项对应功能就没权限）";
+            } else if (osv.majorVersion >= 26) {
+                panelName = @"设备控制与数据访问";
+                panelNote = @"（macOS 26 起，“辅助功能”改叫这个名字）";
+            } else {
+                panelName = @"辅助功能";
+                panelNote = @"";
+            }
             NSAlert* alert = [[NSAlert alloc] init];
             alert.messageText = @"关于“更新后需要重新授权”";
-            alert.informativeText =
+            // 正文整体走 stringWithFormat：权限面板名与版本注记由上面三档给出
+            //（ObjC 里表达式不能与字面量相邻拼接，分段字面量只在 format 串内合并）
+            alert.informativeText = [NSString stringWithFormat:
                 @"全能外设 macOS 版是 ad-hoc 签名（未公证），这是它不依赖付费开发者账号就能运行的前提。\n\n"
                 @"代价：每次更新软件，macOS 都把它当作“新的程序”，上一版授权过的麦克风、系统音频等隐私权限会被重置。所以更新后如果“手机当电脑麦克风”等功能突然没权限，这不是坏了，重新允许一次即可。\n\n"
-                @"重新授权：打开 系统设置 → 隐私与安全性 → 麦克风（按缺的功能选对应条目），重新勾选“全能外设”；若系统弹窗提示“已阻止”，点“仍要打开”并按提示放行。\n\n"
+                @"重新授权：打开 系统设置 → 隐私与安全性 → %@%@，重新勾选“全能外设”；若系统弹窗提示“已阻止”，点“仍要打开”并按提示放行。\n\n"
                 @"若勾选无效或选项异常，可在终端执行：\n"
                 @"tccutil reset All com.guocheng.alliph\n"
-                @"该命令清空本应用的全部隐私授权，下次使用时会重新询问。";
+                @"该命令清空本应用的全部隐私授权，下次使用时会重新询问。",
+                panelName, panelNote];
             [alert addButtonWithTitle:@"知道了"];
             // 托盘菜单动作本就在主线程（本文件 create/run 都跑在主线程泵上），
             // runModal 自带模态事件泵，弹窗期间外层 0.2s 泵暂停属预期（通知会
