@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.allperiph.R
 import com.allperiph.ui.miuix.ApComponents
+import com.allperiph.voice.VoicePrefs
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -161,6 +162,16 @@ class VoiceCaptureActivity : ComponentActivity() {
     private var recognizer: Recognizer? = null
     private var model: Model? = null
 
+    /**
+     * 本次是否走的在线识别路（issue#173 批次一）：onCreate 按引擎配置定死一次。
+     * 影响两处——失败态的「重试」按钮走哪条启动入口；在线路的空结果不碰系统识别器
+     * 连败计数（sysPath 恒为 false，见 finishDeliver）。
+     */
+    private var onlinePath = false
+
+    /** 在线识别引擎句柄（录音/上传期间持有；结束或销毁时 cancel 兜底回收） */
+    private var onlineEngine: com.allperiph.voice.OnlineAsrEngine? = null
+
     /** 结果只投递一次的闸门：静音收束 / 超时 / 出错 / 手动「结束」可能先后到达 */
     private var delivered = false
 
@@ -175,24 +186,53 @@ class VoiceCaptureActivity : ComponentActivity() {
 
     /** 必须在 onCreate 前注册（属性初始化器在构造期执行，PhotoPermActivity 同款注释） */
     private val micPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) startOfflineListening() else offlineState = Offline.NoMicPerm
+        if (it) {
+            // 授权后按当前引擎路回位：在线路补授权要走 startOnlineListening（issue#173 批次一）
+            if (onlinePath) startOnlineListening() else startOfflineListening()
+        } else {
+            offlineState = Offline.NoMicPerm
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 双路分发：有非 Google 系统识别器走老路（透明无感）；否则进离线面板（可见卡片）。
+        // 三路分发（issue#173 批次一）：设置里选了引擎就按选择走；「自动」保持旧口径 ——
+        // 有非 Google 系统识别器走老路（透明无感），否则进离线面板（可见卡片）。
         // 系统识别器秒败回落（见 SYS_FAIL_LIMIT 注释）：这台设备连败过就不再信它，直接走离线
-        sysPath = hasNonGoogleRecognizer() && sysFailCount(this) < SYS_FAIL_LIMIT
-        if (sysPath) {
-            launchSpeech()
-        } else {
-            setContent { OfflinePanel() }
-            // 成宇 2026-11-13 04:0x「再次点又回到了第一张图」：offlineState 初值是
-            // NeedDownload，此前重进本页只画面板、没推状态机 —— 语音包明明已就绪，
-            // 第二次进来仍停在下载引导卡，要再走一遍下载/导入才能用。补统一入口
-            // startOfflineListening()：模型好了直接进识别，没好时该入口本身会置回
-            // NeedDownload（行为与旧面板一致），有权限问题也按既有分支给出引导。
-            startOfflineListening()
+        onlinePath = VoicePrefs.engineMode(this) == VoicePrefs.MODE_ONLINE
+        when (VoicePrefs.engineMode(this)) {
+            VoicePrefs.MODE_ONLINE -> {
+                setContent { OfflinePanel() }
+                startOnlineListening()
+            }
+            VoicePrefs.MODE_OFFLINE -> {
+                setContent { OfflinePanel() }
+                startOfflineListening()
+            }
+            VoicePrefs.MODE_SYSTEM -> {
+                if (hasNonGoogleRecognizer()) {
+                    sysPath = true
+                    launchSpeech()
+                } else {
+                    // 指定了系统识别但这台设备没有：回落离线（与 auto 的回落口径一致）
+                    setContent { OfflinePanel() }
+                    startOfflineListening()
+                }
+            }
+            else -> {
+                sysPath = hasNonGoogleRecognizer() && sysFailCount(this) < SYS_FAIL_LIMIT
+                if (sysPath) {
+                    launchSpeech()
+                } else {
+                    setContent { OfflinePanel() }
+                    // 成宇 2026-11-13 04:0x「再次点又回到了第一张图」：offlineState 初值是
+                    // NeedDownload，此前重进本页只画面板、没推状态机 —— 语音包明明已就绪，
+                    // 第二次进来仍停在下载引导卡，要再走一遍下载/导入才能用。补统一入口
+                    // startOfflineListening()：模型好了直接进识别，没好时该入口本身会置回
+                    // NeedDownload（行为与旧面板一致），有权限问题也按既有分支给出引导。
+                    startOfflineListening()
+                }
+            }
         }
     }
 
@@ -276,6 +316,20 @@ class VoiceCaptureActivity : ComponentActivity() {
 
         /** 识别中：partial 为当前实时识别文本（空白 = 还没听清） */
         data class Listening(val partial: String) : Offline()
+
+        // ———————— 在线路状态（issue#173 批次一；与离线态共用一个面板 when）——————
+
+        /** 在线路：接口未配置（给提示，指回设置页；给重试入口防用户改完配置直接回来） */
+        data object OnlineNeedConfig : Offline()
+
+        /** 在线路：首次使用，等用户确认「录音会上传到所配服务」（确认标记落 VoicePrefs） */
+        data object OnlinePrivacyAsk : Offline()
+
+        /** 在线路：录音中（seconds 为已录秒数，30 秒上限自动收束） */
+        data class OnlineRecording(val seconds: Int) : Offline()
+
+        /** 在线路：上传识别中（网络慢时给个态免得像卡死） */
+        data object OnlineUploading : Offline()
     }
 
     private fun modelDir(): File = File(filesDir, MODEL_DIR)
@@ -359,6 +413,66 @@ class VoiceCaptureActivity : ComponentActivity() {
     private fun finishWithResult(json: String) {
         val text = runCatching { JSONObject(json).optString("text") }.getOrNull().orEmpty()
         runOnUiThread { finishDeliver(text.takeIf { it.isNotBlank() }) }
+    }
+
+    // ==================== 路径三：在线接口识别（issue#173 批次一） ====================
+
+    /**
+     * 在线启动的统一入口：没配接口 → 提示态；首次使用 → 隐私确认；权限没有 → 申请；
+     * 都齐 → 录音（后台线程）→ 上传识别 → 投递。录音/上传失败停在 Failed 态给重试。
+     */
+    private fun startOnlineListening() {
+        if (isFinishing) return
+        if (VoicePrefs.endpoint(this).isBlank()) {
+            offlineState = Offline.OnlineNeedConfig
+            return
+        }
+        // 首次使用先过隐私确认：录音要上传到用户自配的服务，必须明确同意一次（标记落盘）
+        if (!VoicePrefs.onlinePrivacyAcked(this)) {
+            offlineState = Offline.OnlinePrivacyAsk
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            offlineState = Offline.NoMicPerm
+            micPerm.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        // 进行中守卫：录音/上传期间重进面板不再起第二路（与离线 Preparing 守卫同口径）
+        if (offlineState is Offline.OnlineRecording || offlineState is Offline.OnlineUploading) return
+        offlineState = Offline.OnlineRecording(0)
+        Thread {
+            try {
+                val engine = com.allperiph.voice.OnlineAsrEngine(
+                    VoicePrefs.endpoint(this),
+                    VoicePrefs.apiKey(this),
+                    VoicePrefs.model(this),
+                )
+                onlineEngine = engine
+                engine.onTick = { sec ->
+                    runOnUiThread {
+                        if (offlineState is Offline.OnlineRecording) {
+                            offlineState = Offline.OnlineRecording(sec)
+                        }
+                    }
+                }
+                val pcm = engine.record()
+                runOnUiThread { offlineState = Offline.OnlineUploading }
+                val text = engine.transcribe(pcm)
+                runOnUiThread { finishDeliver(text.takeIf { it.isNotBlank() }) }
+            } catch (e: Throwable) {
+                // Throwable 而不是 Exception：录音/上传链路上的 Error 漏出会杀线程卡死面板
+                Log.w(TAG, "在线识别失败：${e.message}")
+                runOnUiThread {
+                    offlineState = Offline.Failed(
+                        getString(R.string.ui_voice_online_fail, e.message ?: e.javaClass.simpleName),
+                    )
+                }
+            } finally {
+                onlineEngine = null
+            }
+        }.start()
     }
 
     /** 下载语音包（后台线程，进度回主线程）→ 解压 → 打 .ok 标记 → 直接进识别 */
@@ -652,6 +766,9 @@ class VoiceCaptureActivity : ComponentActivity() {
         recognizer = null
         runCatching { model?.close() }
         model = null
+        // 在线路兜底：叫停录音并释放 AudioRecord（正常路径在 record 的 finally 里释放）
+        runCatching { onlineEngine?.cancel() }
+        onlineEngine = null
     }
 
     // ==================== 离线面板 UI（透明底 + 居中卡片） ====================
@@ -703,15 +820,22 @@ class VoiceCaptureActivity : ComponentActivity() {
                             }
                             ApComponents.ActionButton(
                                 text = getString(R.string.ui_voice_offline_retry),
-                                onClick = { downloadAndPrepare() },
-                            )
-                            // 失败态同样给导入口：重试再不通，换个来源立刻能用
-                            ApComponents.NarrowButton(
-                                text = getString(R.string.ui_voice_offline_import),
                                 onClick = {
-                                    importZipLauncher.launch(arrayOf("*/*"))
+                                    // 重试按本次引擎路分发：在线路失败（上传/服务端错）重试
+                                    // 不能落回下载语音包（issue#173 批次一）
+                                    if (onlinePath) startOnlineListening() else downloadAndPrepare()
                                 },
                             )
+                            // 失败态同样给导入口：重试再不通，换个来源立刻能用
+                            // （仅离线路：在线路的「语音包」概念不存在）
+                            if (!onlinePath) {
+                                ApComponents.NarrowButton(
+                                    text = getString(R.string.ui_voice_offline_import),
+                                    onClick = {
+                                        importZipLauncher.launch(arrayOf("*/*"))
+                                    },
+                                )
+                            }
                         }
                         Offline.NoMicPerm -> {
                             BodyText(getString(R.string.ui_voice_offline_no_perm), 15.sp)
@@ -739,6 +863,41 @@ class VoiceCaptureActivity : ComponentActivity() {
                                     runCatching { speech?.stop() }
                                 },
                             )
+                        }
+                        // ———————— 在线路面板（issue#173 批次一）————————
+                        Offline.OnlineNeedConfig -> {
+                            BodyText(getString(R.string.ui_voice_online_need_config), 15.sp)
+                            ApComponents.ActionButton(
+                                text = getString(R.string.ui_voice_offline_retry),
+                                onClick = { startOnlineListening() },
+                            )
+                        }
+                        Offline.OnlinePrivacyAsk -> {
+                            BodyText(getString(R.string.ui_voice_online_privacy_body), 15.sp)
+                            ApComponents.ActionButton(
+                                text = getString(R.string.ui_voice_online_privacy_ok),
+                                onClick = {
+                                    VoicePrefs.setOnlinePrivacyAcked(this@VoiceCaptureActivity, true)
+                                    startOnlineListening()
+                                },
+                            )
+                            ApComponents.NarrowButton(
+                                text = getString(R.string.ui_common_cancel),
+                                onClick = { finishDeliver(null) },
+                            )
+                        }
+                        is Offline.OnlineRecording -> {
+                            BodyText(getString(R.string.ui_voice_online_recording, s.seconds), 15.sp)
+                            ApComponents.ActionButton(
+                                text = getString(R.string.ui_voice_offline_stop),
+                                onClick = {
+                                    // requestStop 让录音线程收束，上传与投递统一在那边处理
+                                    runCatching { onlineEngine?.requestStop() }
+                                },
+                            )
+                        }
+                        Offline.OnlineUploading -> {
+                            BodyText(getString(R.string.ui_voice_online_uploading), 15.sp)
                         }
                     }
                 }

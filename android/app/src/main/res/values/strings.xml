@@ -485,6 +485,25 @@
     <string name="ui_voice_offline_stop">结束</string>
     <string name="ui_voice_offline_no_perm">需要麦克风权限才能离线语音识别</string>
     <string name="ui_voice_offline_grant">允许麦克风</string>
+    <!-- 语音识别引擎设置（issue#173 批次一：标准接口 / 在线 API） -->
+    <string name="ui_set_sec_voice">语音识别</string>
+    <string name="ui_voice_engine_title">识别引擎</string>
+    <string name="ui_voice_engine_auto">自动（系统优先，缺则离线）</string>
+    <string name="ui_voice_engine_system">系统识别</string>
+    <string name="ui_voice_engine_offline">离线识别（内置语音包）</string>
+    <string name="ui_voice_engine_online">在线接口（自定义）</string>
+    <string name="ui_voice_online_endpoint">接口地址（如 https://api.example.com/v1）</string>
+    <string name="ui_voice_online_key">接口密钥（可留空）</string>
+    <string name="ui_voice_online_model">模型名（如 whisper-large-v3）</string>
+    <string name="ui_voice_online_save">保存在线识别配置</string>
+    <string name="ui_voice_online_saved">在线识别配置已保存</string>
+    <string name="ui_voice_online_hint">兼容 OpenAI 语音转写接口格式；填服务基地址即可，会自动补 /audio/transcriptions</string>
+    <string name="ui_voice_online_need_config">尚未配置在线识别接口，请到 设置 → 工具与传输 → 语音识别 填写</string>
+    <string name="ui_voice_online_privacy_body">录音将上传到你配置的识别服务进行处理，确认继续？</string>
+    <string name="ui_voice_online_privacy_ok">继续，不再提示</string>
+    <string name="ui_voice_online_recording">正在录音（%1$d 秒），说完点结束</string>
+    <string name="ui_voice_online_uploading">正在上传识别…</string>
+    <string name="ui_voice_online_fail">在线识别失败：%1$s</string>
     <!-- ui_kb_voice_only_main 已随 VoiceCaptureActivity 移除（悬浮键盘不再只弹提示，链路打通） -->
     <string name="ui_kb_voice_result_title">语音识别结果</string>
     <string name="ui_kb_voice_send">发到电脑</string>

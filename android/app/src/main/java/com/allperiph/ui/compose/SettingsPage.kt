@@ -1476,6 +1476,85 @@ fun SettingsPage(ctx: Context, onRecreate: () -> Unit, topBar: Dp = 0.dp, bottom
                 }
             }
 
+            // ———————————————— 语音识别（issue#173 批次一）————————————————
+            // 引擎四选一：自动（旧口径零变化）/ 系统 / 离线 / 在线接口。选「在线接口」时
+            // 展开配置三件套（地址 / 密钥 / 模型名），保存后立即生效 —— 语音页每次启动现读。
+            // 密钥只落本机偏好（VoicePrefs），不进日志、不上报。
+            ApComponents.Section(title = ctx.getString(R.string.ui_set_sec_voice), modifier = Modifier.enterStagger(rememberEnterStagger(7))) {
+                Column {
+                    val engineItems = listOf(
+                        ctx.getString(R.string.ui_voice_engine_auto),
+                        ctx.getString(R.string.ui_voice_engine_system),
+                        ctx.getString(R.string.ui_voice_engine_offline),
+                        ctx.getString(R.string.ui_voice_engine_online),
+                    )
+                    var engineMode by remember {
+                        mutableStateOf(com.allperiph.voice.VoicePrefs.engineMode(ctx))
+                    }
+                    WindowDropdownPreference(
+                        title = ctx.getString(R.string.ui_voice_engine_title),
+                        summary = engineItems.getOrElse(engineMode) { engineItems[0] },
+                        items = engineItems,
+                        selectedIndex = engineMode,
+                        onSelectedIndexChange = { i ->
+                            engineMode = i
+                            com.allperiph.voice.VoicePrefs.setEngineMode(ctx, i)
+                            Feedback.haptic(ctx)
+                        },
+                    )
+                    // 在线配置三件套：仅「在线接口」档展开（与日志导出自定义表单同一先例：
+                    // 大多数人用不到的输入框不常驻占屏）。显式保存，不随输入即时落盘。
+                    if (engineMode == com.allperiph.voice.VoicePrefs.MODE_ONLINE) {
+                        val endpointState = androidx.compose.foundation.text.input.rememberTextFieldState(
+                            com.allperiph.voice.VoicePrefs.endpoint(ctx),
+                        )
+                        val keyState = androidx.compose.foundation.text.input.rememberTextFieldState(
+                            com.allperiph.voice.VoicePrefs.apiKey(ctx),
+                        )
+                        val modelState = androidx.compose.foundation.text.input.rememberTextFieldState(
+                            com.allperiph.voice.VoicePrefs.model(ctx),
+                        )
+                        top.yukonga.miuix.kmp.basic.TextField(
+                            state = endpointState,
+                            label = ctx.getString(R.string.ui_voice_online_endpoint),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        top.yukonga.miuix.kmp.basic.TextField(
+                            state = keyState,
+                            label = ctx.getString(R.string.ui_voice_online_key),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        top.yukonga.miuix.kmp.basic.TextField(
+                            state = modelState,
+                            label = ctx.getString(R.string.ui_voice_online_model),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        ApComponents.ActionButton(
+                            text = ctx.getString(R.string.ui_voice_online_save),
+                            onClick = {
+                                com.allperiph.voice.VoicePrefs.setOnlineConfig(
+                                    ctx,
+                                    endpointState.text.toString(),
+                                    keyState.text.toString(),
+                                    modelState.text.toString(),
+                                )
+                                Toast.makeText(
+                                    ctx, ctx.getString(R.string.ui_voice_online_saved),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                Feedback.haptic(ctx)
+                            },
+                        )
+                        Text(
+                            text = ctx.getString(R.string.ui_voice_online_hint),
+                            fontSize = ApType.footnote,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+            }
+
             // ———————————————— 输入与外设 ————————————————
             // GamepadActivity 整页（双虚拟摇杆 + 常用按键，出口 USB HID / 蓝牙 HID / 无线 0x07）
             // 此前**全仓零 startActivity**：Manifest 声明在、代码在，用户永远打不开。
