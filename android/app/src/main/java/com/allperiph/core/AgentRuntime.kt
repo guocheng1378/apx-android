@@ -75,8 +75,17 @@ class AgentRuntime(private val app: Context) : ModuleContext {
         pendingRejected = false
     }
 
-    fun attachHid(t: HidTransport) = hidPort.attach(t)
-    fun detachHid() = hidPort.detach()
+    // USB 出口挂上/摘下都同步按键过滤通道（issue#171 2026-12-03）：USB 就绪意味着
+    // 转发可用，过滤旗标要挂回来；这个方向没有按键可借道自愈，必须在翻转点调。
+    fun attachHid(t: HidTransport) {
+        hidPort.attach(t)
+        com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
+    }
+
+    fun detachHid() {
+        hidPort.detach()
+        com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
+    }
     fun attachSerial(t: SerialSink) = serialPort.attach(t)
     fun detachSerial() = serialPort.detach()
 

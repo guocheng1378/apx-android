@@ -37,6 +37,10 @@ class ApxAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         mainHandler = Handler(Looper.getMainLooper())
+        // 按键过滤通道动态开关（issue#171 2026-12-03 反馈）：服务被系统重新拉起时
+        // onServiceConnected 是唯一能拿到实例的时机 —— 此刻按 App 注册的判据重设一次，
+        // 进程被杀重启后过滤通道不会一直空转（详见 [setKeyFilterActive]）。
+        filterStateProvider?.let { setKeyFilterActive(it) }
         Log.i("APX", "无障碍服务已连接")
     }
 
@@ -107,6 +111,42 @@ class ApxAccessibilityService : AccessibilityService() {
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
         if (event == null) return false
         return keyForwarder?.invoke(event) ?: false
+    }
+
+    /**
+     * 按键过滤通道的动态开关（issue#171 2026-12-03 反馈）。
+     *
+     * 清单里静态声明的 flagRequestFilterKeyEvents 会让**所有**物理键盘按键同步路过本进程 ——
+     * 哪怕转发开关没开、App 已被杀。用户「结束 App 和服务进程」后系统仍会把无障碍服务
+     * 重新拉起（系统绑定行为，关不掉），此后每颗键都要进这个后台进程绕一圈：
+     * ROM 激进后台管理（冻结/反复重启进程）下表现就是打字延迟、输入粘滞、一次按键识别多次。
+     *
+     * 所以转发用不上时（开关没开或没有可用出口）把过滤旗标摘掉，按键完全不进本进程；
+     * 需要转发时再挂回来。accessibilityFlags 是官方允许运行期修改的属性
+     * （[AccessibilityService.setServiceInfo]），改完即时生效、无需重绑。
+     *
+     * @param active true = 恢复过滤（转发链路要用）；false = 摘掉过滤（纯本机键盘，零打扰）
+     */
+    fun setKeyFilterActive(active: Boolean) {
+        val info = serviceInfo ?: return
+        val has = info.accessibilityFlags and
+            android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS != 0
+        if (active == has) return   // 幂等：状态没变不动 serviceInfo，避免无谓的 binder 往返
+        info.accessibilityFlags = if (active) {
+            info.accessibilityFlags or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        } else {
+            info.accessibilityFlags and
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+        }
+        try {
+            setServiceInfo(info)
+            Log.i("APX", "按键过滤通道 ${if (active) "已挂回" else "已摘除"}（转发${if (active) "可用" else "不需要"}）")
+        } catch (t: Throwable) {
+            // 个别 ROM 对运行期改旗标有限制：失败只影响「不转发时省一次进程往返」，
+            // 转发功能本身不受影响（静态清单旗标仍在），如实记日志即可。
+            Log.w("APX", "切换按键过滤通道失败: ${t.message}")
+        }
     }
 
     private fun post(action: () -> Unit) {
@@ -242,6 +282,16 @@ class ApxAccessibilityService : AccessibilityService() {
          */
         @Volatile
         var keyForwarder: ((android.view.KeyEvent) -> Boolean)? = null
+
+        /**
+         * 按键过滤通道判据（issue#171 2026-12-03 反馈）：`:app` 侧注册，
+         * 返回「此刻是否需要过滤按键」（转发开关开 且 有可用出口）。
+         *
+         * 必须是**静态**的，理由同 [keyForwarder]：服务重建后 onServiceConnected 要靠它
+         * 重设过滤通道。null = 未注册（旧版 App），保持静态清单旗标原样，零行为变化。
+         */
+        @Volatile
+        var filterStateProvider: (() -> Boolean)? = null
 
         /**
          * 防环：本机正在替对端做远程输入（RemoteInputActivity / RemoteInputOverlay 显示中）时置 true。

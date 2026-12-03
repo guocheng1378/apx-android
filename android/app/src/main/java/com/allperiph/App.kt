@@ -77,6 +77,16 @@ class App : Application() {
         )
         com.allperiph.shared.accessibility.ApxAccessibilityService.keyForwarder =
             com.allperiph.ui.GlobalKeyForwarder::forward
+        // 按键过滤通道判据（issue#171 2026-12-03 反馈）：转发用不上时摘掉过滤旗标，
+        // 物理按键不再进本进程 —— 否则 App 被杀后系统重新拉起的无障碍服务会截住
+        // 每颗键，打字延迟/粘滞/连击。判据与转发可用性同源，服务重连时也会按它重设。
+        com.allperiph.shared.accessibility.ApxAccessibilityService.filterStateProvider = {
+            com.allperiph.ui.GlobalKeyForwarder.enabled &&
+                com.allperiph.ui.GlobalKeyForwarder.isUplinkReady()
+        }
+        // 进程起点先同步一次：此刻服务多半尚未连上（instance 为空则由
+        // onServiceConnected 按上面的判据补设），连上了就立刻纠正。
+        com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
         registerActivityLifecycleCallbacks(ShieldLifecycle)
         // 桌面悬浮球的前后台让位（见 [BallForegroundGate]）：App 前台收球、退后台还球。
         registerActivityLifecycleCallbacks(BallForegroundGate)
@@ -141,6 +151,10 @@ class App : Application() {
             if (nameOf(activity) in SHIELD_ACTIVITIES) {
                 GestureShield.acquireWithHint(activity, nameOf(activity))
             }
+            // 按键过滤通道安全网（issue#171 2026-12-03）：「变可用」方向的翻转点若漏了
+            // 同步，转发会静默失效且没有按键可借道自愈 —— 用户打开 App 是最自然的
+            // 补救时机，顺手重同步一次（幂等，状态没变不动 serviceInfo）。
+            com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
         }
 
         override fun onActivityPaused(activity: Activity) {

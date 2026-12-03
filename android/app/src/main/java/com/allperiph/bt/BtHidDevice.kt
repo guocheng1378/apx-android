@@ -120,6 +120,9 @@ class BtHidDevice(private val appContext: Context) : Module {
                 scheduleReconnect()
             }
             Log.i(TAG, "蓝牙 HID 连接=${isConnected}")
+            // 蓝牙出口连上/断开都同步一次按键过滤通道（issue#171 2026-12-03）：
+            // 连上要挂回过滤（转发要用），断开要摘掉（省一次进程往返）
+            com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
         }
     }
 

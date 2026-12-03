@@ -83,8 +83,33 @@ internal object GlobalKeyForwarder {
         enabled = on
         store.edit().putBoolean(KEY_ENABLED, on).apply()
         if (!on) resetKeys()
+        // 开关是过滤通道判据的一半：切完立刻同步一次（issue#171 2026-12-03 反馈）
+        syncKeyFilter()
         Log.i(TAG, "全局键盘转发 enabled=$on")
     }
+
+    /**
+     * 把无障碍的按键过滤通道同步到「转发是否真的可用」。
+     *
+     * 判据 = [enabled] 且 [ready]（有可用出口）。两者任一变化都该调一次：
+     * 不需要转发时摘掉过滤旗标，物理按键完全不进本进程 —— 否则 App 被杀后系统
+     * 重新拉起的无障碍服务仍会截住每颗键，ROM 后台管理下就是打字延迟/粘滞/连击
+     * （issue#171 2026-12-03 反馈的根因）。
+     *
+     * 各连接状态的翻转点（TvControllerClient / BtHidDevice / attachHid）负责在
+     * 「变可用」时调它 —— 这个方向没有按键可借道自愈，漏了转发就静默失效；
+     * 「变不可用」方向另有 [forward] 里的按键自愈兜底。
+     */
+    fun syncKeyFilter() {
+        com.allperiph.shared.accessibility.ApxAccessibilityService.instance
+            ?.setKeyFilterActive(enabled && ready())
+    }
+
+    /**
+     * 出口就绪判据的对外只读出口（App 注册 [com.allperiph.shared.accessibility.
+     * ApxAccessibilityService.filterStateProvider] 用）：与 [ready] 同一口径。
+     */
+    fun isUplinkReady(): Boolean = ready()
 
     /**
      * 复位「按住的键」：清修饰位图，并把仍被按住不放的按键放掉。
@@ -116,6 +141,9 @@ internal object GlobalKeyForwarder {
                 warnedDisabled = true
                 Log.i(TAG, "无障碍已收到物理按键，但全局转发开关未打开（按键已放行给手机）")
             }
+            // 自愈（issue#171 2026-12-03）：开关没开还收到键，说明过滤通道是空转的 ——
+            // 摘掉它，让后续按键不再进本进程（连接状态翻转点漏调 syncKeyFilter 的兜底）。
+            healFilterIfStale()
             return false
         }
         val ret = forwardImpl(event)
@@ -127,8 +155,12 @@ internal object GlobalKeyForwarder {
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
 
-        // ① 没连电脑：键盘继续当手机键盘用
-        if (!ready()) return false
+        // ① 没连电脑：键盘继续当手机键盘用。顺带自愈 —— 过滤通道还开着说明
+        //    「变不可用」的翻转点漏了同步，借这颗键把它摘掉（issue#171 2026-12-03）。
+        if (!ready()) {
+            healFilterIfStale()
+            return false
+        }
 
         // ② 修饰键记账（不发单独帧：协议里 mod 必须跟着按键走，空 keys 即全释放）
         val modBit = when (event.keyCode) {
@@ -174,4 +206,20 @@ internal object GlobalKeyForwarder {
             wireless = ControlTarget.isControlling() && ControlTarget.controlClient != null,
         ) != Uplink.NONE
     }
+
+    /**
+     * 过滤通道空转自愈（issue#171 2026-12-03）：收到键却用不上转发，说明通道该摘了。
+     * 节流 5s —— 按键事件高频，不能每颗键都走一次 binder 往返；漏掉的几拍下轮再补。
+     */
+    private fun healFilterIfStale() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastHealAtMs < HEAL_DEBOUNCE_MS) return
+        lastHealAtMs = now
+        syncKeyFilter()
+    }
+
+    /** 上次自愈时刻（uptimeMillis），见 [healFilterIfStale] */
+    private var lastHealAtMs = 0L
+
+    private const val HEAL_DEBOUNCE_MS = 5000L
 }

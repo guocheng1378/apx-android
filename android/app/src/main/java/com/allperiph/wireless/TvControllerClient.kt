@@ -84,6 +84,9 @@ class TvControllerClient(
         val hdr = ByteArray(4); hdr[0] = (tok.size and 0xFF).toByte(); hdr[1] = ((tok.size ushr 8) and 0xFF).toByte(); hdr[2] = 0; hdr[3] = 0
         out!!.write(hdr); if (tok.isNotEmpty()) out!!.write(tok); out!!.flush()
         ready = true; synchronized(rxLock) { rxLen = 0 }
+        // 无线出口变可用：把按键过滤通道挂回来（issue#171 2026-12-03）——
+        // 这个方向没有按键可借道自愈，漏了转发会静默失效，必须在翻转点同步。
+        com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
         thread(name = "tvctrl-reader") { readerLoop(s) }
         startTx()
         startModeStatus()
@@ -115,6 +118,8 @@ class TvControllerClient(
     fun disconnect() {
         running.set(false); ready = false
         runCatching { txQueue.clear() }; runCatching { txThread?.interrupt() }; txThread = null; s_close()
+        // 出口没了：顺手摘掉按键过滤通道（issue#171 2026-12-03），不靠按键自愈
+        com.allperiph.ui.GlobalKeyForwarder.syncKeyFilter()
     }
     private fun s_close() = runCatching { sock?.close() }.also { sock = null; out = null }
 
